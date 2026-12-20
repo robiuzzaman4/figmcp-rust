@@ -311,9 +311,15 @@
           }
           setStatus("connected", "Connected");
 
-          const res = await fetch(`${BASE_URL}/poll`, {
-            signal: activeController.signal,
-          });
+          const pollTimer = setTimeout(() => activeController.abort(), 30000);
+          let res;
+          try {
+            res = await fetch(`${BASE_URL}/poll`, {
+              signal: activeController.signal,
+            });
+          } finally {
+            clearTimeout(pollTimer);
+          }
           if (!res.ok) {
             throw new Error(`HTTP ${res.status}`);
           }
@@ -338,11 +344,14 @@
       const pluginMessage = event.data && event.data.pluginMessage;
       if (!pluginMessage) return;
       try {
-        await fetch(`${BASE_URL}/result`, {
+        const res = await fetch(`${BASE_URL}/result`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(pluginMessage),
         });
+        if (!res.ok) {
+          console.error(`Failed to post plugin result: HTTP ${res.status}`);
+        }
       } catch (err) {
         console.error("Failed to post plugin result", err);
       }

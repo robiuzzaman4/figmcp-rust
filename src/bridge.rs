@@ -1,11 +1,14 @@
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -22,7 +25,8 @@ use uuid::Uuid;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const LONG_POLL_TIMEOUT: Duration = Duration::from_secs(25);
-const CONNECTED_TTL_MS: u128 = 35_000;
+const CONNECTED_TTL_MS: u128 = 5_000;
+const MAX_RESULT_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BridgeCommand {
@@ -45,6 +49,7 @@ pub struct BridgeState {
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
     last_seen_ms: Mutex<u128>,
     active_pollers: Mutex<usize>,
+    poller_gen: AtomicU64,
     poll_notify: Notify,
 }
 
@@ -56,6 +61,7 @@ impl BridgeState {
             pending: Mutex::new(HashMap::new()),
             last_seen_ms: Mutex::new(0),
             active_pollers: Mutex::new(0),
+            poller_gen: AtomicU64::new(0),
             poll_notify: Notify::new(),
         }
     }
@@ -164,6 +170,10 @@ impl Drop for PollerGuard {
 async fn handle_poll(State(state): State<Arc<BridgeState>>) -> Response {
     state.touch().await;
 
+    let my_gen = state.poller_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    // Wake any older /poll handler so it exits immediately instead of stealing commands.
+    state.poll_notify.notify_waiters();
+
     if let Some(cmd) = state.queue.lock().await.pop_front() {
         return json_with_cors(StatusCode::OK, json!({ "command": cmd }));
     }
@@ -176,6 +186,10 @@ async fn handle_poll(State(state): State<Arc<BridgeState>>) -> Response {
 
     let deadline = tokio::time::Instant::now() + LONG_POLL_TIMEOUT;
     loop {
+        if state.poller_gen.load(Ordering::SeqCst) != my_gen {
+            return json_with_cors(StatusCode::OK, json!({ "idle": true }));
+        }
+
         if let Some(cmd) = state.queue.lock().await.pop_front() {
             state.touch().await;
             return json_with_cors(StatusCode::OK, json!({ "command": cmd }));
@@ -238,6 +252,7 @@ pub fn router(state: Arc<BridgeState>) -> Router {
         .route("/result", post(handle_result))
         .route("/disconnect", post(handle_disconnect))
         .fallback(handle_fallback)
+        .layer(DefaultBodyLimit::max(MAX_RESULT_BODY_BYTES))
         .with_state(state)
 }
 

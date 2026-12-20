@@ -216,7 +216,10 @@ figma.ui.onmessage = async (msg) => {
             const exportable = node;
             if (format === "SVG") {
                 const bytes = await exportable.exportAsync({ format: "SVG" });
-                const svg = String.fromCharCode(...bytes);
+                let svg = "";
+                for (let i = 0; i < bytes.length; i += 8192) {
+                    svg += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 8192)));
+                }
                 figma.ui.postMessage({
                     id: msg.id,
                     ok: true,
