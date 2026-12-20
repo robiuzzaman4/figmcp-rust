@@ -238,19 +238,23 @@ async fn handle_disconnect(State(state): State<Arc<BridgeState>>) -> Response {
     json_with_cors(StatusCode::OK, json!({ "disconnected": true }))
 }
 
+async fn handle_options() -> Response {
+    (StatusCode::NO_CONTENT, cors_headers()).into_response()
+}
+
 async fn handle_fallback(method: Method) -> Response {
     if method == Method::OPTIONS {
-        return (StatusCode::NO_CONTENT, cors_headers()).into_response();
+        return handle_options().await;
     }
     json_with_cors(StatusCode::NOT_FOUND, json!({ "error": "Not found" }))
 }
 
 pub fn router(state: Arc<BridgeState>) -> Router {
     Router::new()
-        .route("/health", get(handle_health))
-        .route("/poll", get(handle_poll))
-        .route("/result", post(handle_result))
-        .route("/disconnect", post(handle_disconnect))
+        .route("/health", get(handle_health).options(handle_options))
+        .route("/poll", get(handle_poll).options(handle_options))
+        .route("/result", post(handle_result).options(handle_options))
+        .route("/disconnect", post(handle_disconnect).options(handle_options))
         .fallback(handle_fallback)
         .layer(DefaultBodyLimit::max(MAX_RESULT_BODY_BYTES))
         .with_state(state)
